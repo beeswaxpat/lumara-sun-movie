@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "channel": "304",
+  "name": "AIA 304",
+  "movie": "sun-24h-304.mp4",
+  "version": "59105fa22f4b",
+  "newestFrameUtc": "2026-12-05T12:20:05Z",
+  "oldestFrameUtc": "2026-12-04T15:57:05Z",
+  "newestLabel": "Newest frame 12:20 UTC",
+  "frameCount": 246,
+  "slots": 288,
+  "missingFrames": 42,
+  "fps": 24,
+  "durationSeconds": 10.25,
+  "width": 1024,
+  "height": 1024,
+  "bytes": 6042471,
+  "sha256": "59105fa22f4ba5b595cfc6bdf5c9784f6656625284cf4ad71d5189b95e1cda59",
+  "crf": 23,
+  "brightness": "nasa",
+  "builtUtc": "2026-12-05T12:52:47Z",
+  "credit": "NASA/SDO and the AIA science team, via Helioviewer.org"
+}
