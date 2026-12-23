@@ -13,6 +13,7 @@ import {
   LABEL_SIZE, LABEL_MARGIN, SIZE_PX,
 } from '../src/config.mjs';
 import { HelioviewerClient, isoSeconds, parseHelioviewerDate, jpegSize } from '../src/helioviewer.mjs';
+import { NasaBrowseClient, parseBrowseListing, collectNasaBrowseFrames, browseDayPath } from '../src/nasa-browse.mjs';
 import {
   slotTimes, matchesSlot, frameLabel, frameFileName, iso, roundToMinute, collectFrames, capIndex, saveIndex, loadIndex,
 } from '../src/frames.mjs';
@@ -368,6 +369,73 @@ test('a cut download is not saved and the slot is logged missing', async () => {
     assert.equal(r.missing.length, 288);
     assert.match(r.missing[0].why, /not a whole JPEG/);
     assert.ok(!existsSync(join(dir, '171')) || readdirSync(join(dir, '171')).every((n) => !n.endsWith('.jpg')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('newest checks the mirror when the primary server is stale past maxAgeSeconds', async () => {
+  const now = new Date('2026-12-23T14:00:00Z');
+  const stale = '2026-12-22 07:05:09';
+  const fresh = '2026-12-23 13:45:00';
+  const fetchImpl = async (url) => {
+    const host = new URL(url).host;
+    const date = host === new URL(SERVERS[0].base).host ? stale : fresh;
+    return new Response(JSON.stringify({ id: '42', date }), { headers: { 'content-type': 'application/json' } });
+  };
+  const client = quietClient(fetchImpl);
+  const info = await client.newest(10, now, { maxAgeSeconds: 3 * 3600 });
+  assert.equal(info.server.name, SERVERS[1].name);
+  assert.equal(iso(info.date), '2026-12-23T13:45:00Z');
+});
+
+test('NASA SDO browse fallback parses listings, caches separately and masks bottom-left label', async () => {
+  const html = [
+    '<a href="20261223_133000_1024_0171.jpg">a</a>',
+    '<a href="20261223_133500_1024_0171.jpg">b</a>',
+    '<a href="20261223_133500_512_0171.jpg">wrong size</a>',
+    '<a href="20261223_133500_1024_0304.jpg">other channel</a>',
+  ].join('\n');
+  const parsed = parseBrowseListing(html, '171');
+  assert.equal(parsed.length, 2);
+  assert.equal(iso(parsed[0].date), '2026-12-23T13:30:00Z');
+  assert.equal(iso(parsed[1].date), '2026-12-23T13:35:00Z');
+  assert.equal(browseDayPath(new Date('2026-12-23T14:00:00Z')), '2026/12/23');
+
+  const vf = videoFilter({ fontFile: '/f/Roboto-Regular.ttf', maskBottomLeft: true });
+  assert.ok(vf.includes('drawbox=') && vf.indexOf('drawbox=') < vf.indexOf('drawtext='), 'masks NASA label before drawtext');
+
+  const dir = mkdtempSync(join(tmpdir(), 'sunmovie-sdo-'));
+  try {
+    const now = new Date('2026-12-23T14:00:00Z');
+    const newest = new Date('2026-12-23T13:45:00Z');
+    const byDay = new Map();
+    for (let t = newest.getTime() - 25 * 3600 * 1000; t <= newest.getTime(); t += 600_000) {
+      const d = new Date(t);
+      const day = browseDayPath(d);
+      const name = `${iso(d).slice(0, 10).replace(/-/g, '')}_${iso(d).slice(11, 19).replace(/:/g, '')}_1024_0171.jpg`;
+      if (!byDay.has(day)) byDay.set(day, []);
+      byDay.get(day).push(`<a href="${name}">${name}</a>`);
+    }
+    const jpg = fakeJpeg();
+    const fetchImpl = async (url) => {
+      const s = String(url);
+      if (s.endsWith('.jpg')) return new Response(jpg, { headers: { 'content-type': 'image/jpeg' } });
+      for (const [day, links] of byDay.entries()) {
+        if (s.endsWith(`/${day}/`)) return new Response(links.join('\n'), { headers: { 'content-type': 'text/html' } });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const nasa = new NasaBrowseClient({ fetchImpl, sleepImpl: async () => {}, minGapMs: 0 });
+    const r1 = await collectNasaBrowseFrames({ channel: C171, cacheDir: dir, client: nasa, now });
+    assert.equal(r1.frames.length, 144);
+    assert.equal(r1.fetched, 144);
+    assert.ok(existsSync(join(dir, '171-sdo', 'index.json')), 'separate cache dir');
+    assert.ok(!existsSync(join(dir, '171')), 'does not touch Helioviewer cache');
+
+    const r2 = await collectNasaBrowseFrames({ channel: C171, cacheDir: dir, client: nasa, now });
+    assert.equal(r2.fetched, 0);
+    assert.equal(r2.reused, 144);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

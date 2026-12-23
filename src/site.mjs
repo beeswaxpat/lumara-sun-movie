@@ -19,7 +19,8 @@ import { existsSync, readFileSync, rmSync, mkdirSync, copyFileSync, writeFileSyn
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CHANNELS, DEFAULT_OUT_DIR, DEFAULT_SITE_DIR, STALE_AFTER_SECONDS, MIN_FRAMES, CREDIT, movieName, manifestName,
+  CHANNELS, DEFAULT_OUT_DIR, DEFAULT_SITE_DIR, STALE_AFTER_SECONDS, MIN_FRAMES,
+  NASA_BROWSE_SLOT_COUNT, MIN_FRAMES_NASA_BROWSE, CREDIT, movieName, manifestName,
 } from './config.mjs';
 import { sha256File } from './encode.mjs';
 import { frameLabel } from './frames.mjs';
@@ -38,7 +39,8 @@ export async function checkPublished(dir, channel, now = new Date()) {
   if (m.schema !== 1) return { ok: false, why: `unknown manifest schema ${m.schema}` };
   if (m.channel !== channel.code || m.movie !== movieName(channel.code)) return { ok: false, why: 'manifest names another channel or file' };
   if (!/^[0-9a-f]{64}$/.test(String(m.sha256)) || m.version !== m.sha256.slice(0, 12)) return { ok: false, why: 'manifest sha256 or version malformed' };
-  if (!(m.frameCount >= MIN_FRAMES)) return { ok: false, why: `only ${m.frameCount} frames` };
+  const minFrames = m.slots === NASA_BROWSE_SLOT_COUNT ? MIN_FRAMES_NASA_BROWSE : MIN_FRAMES;
+  if (!(m.frameCount >= minFrames)) return { ok: false, why: `only ${m.frameCount} frames` };
   if (typeof m.newestLabel !== 'string' || !m.credit) return { ok: false, why: 'manifest has no label or credit' };
   const newest = Date.parse(m.newestFrameUtc);
   if (!Number.isFinite(newest)) return { ok: false, why: 'manifest has no newest frame time' };

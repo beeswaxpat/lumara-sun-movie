@@ -28,10 +28,12 @@ import { mkdirSync, rmSync, writeFileSync, renameSync, appendFileSync, existsSyn
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CHANNELS, DEFAULT_CACHE_DIR, DEFAULT_OUT_DIR, MAX_NEWEST_AGE_SECONDS, MIN_FRAMES, SLOT_COUNT,
-  FPS, SIZE_PX, CREDIT, BRIGHTNESS_MODES, DEFAULT_BRIGHTNESS, brightnessLut, movieName, manifestName,
+  CHANNELS, DEFAULT_CACHE_DIR, DEFAULT_OUT_DIR, MAX_NEWEST_AGE_SECONDS, MIN_FRAMES, MIN_FRAMES_NASA_BROWSE,
+  SLOT_COUNT, NASA_BROWSE_SLOT_COUNT, FPS, SIZE_PX, CREDIT, CREDIT_NASA, BRIGHTNESS_MODES, DEFAULT_BRIGHTNESS,
+  brightnessLut, movieName, manifestName,
 } from './config.mjs';
 import { HelioviewerClient } from './helioviewer.mjs';
+import { NasaBrowseClient, collectNasaBrowseFrames } from './nasa-browse.mjs';
 import { collectFrames, iso, roundToMinute } from './frames.mjs';
 import {
   checkTools, encodeMovie, probe, checkProbe, isFaststart, labelBrightness, checkLabel, sha256File, selfTest,
@@ -83,7 +85,7 @@ export const lutFor = (channel, brightness) => (brightness === 'nasa' ? brightne
 /** "Newest frame 21:06 UTC": rounded to the nearest minute, like the printed time. */
 export const newestLabel = (d) => `Newest frame ${iso(roundToMinute(d)).slice(11, 16)} UTC`;
 
-export function buildManifest({ channel, frames, missing, bytes, sha256, crf, builtAt, brightness = DEFAULT_BRIGHTNESS }) {
+export function buildManifest({ channel, frames, missing, bytes, sha256, crf, builtAt, brightness = DEFAULT_BRIGHTNESS, credit = CREDIT, slots = SLOT_COUNT }) {
   const newest = frames[frames.length - 1].date;
   const oldest = frames[0].date;
   return {
@@ -96,7 +98,7 @@ export function buildManifest({ channel, frames, missing, bytes, sha256, crf, bu
     oldestFrameUtc: iso(oldest),
     newestLabel: newestLabel(newest),
     frameCount: frames.length,
-    slots: SLOT_COUNT,
+    slots,
     missingFrames: missing.length,
     fps: FPS,
     durationSeconds: Number((frames.length / FPS).toFixed(3)),
@@ -107,27 +109,49 @@ export function buildManifest({ channel, frames, missing, bytes, sha256, crf, bu
     crf,
     brightness,
     builtUtc: iso(builtAt),
-    credit: CREDIT,
+    credit,
   };
 }
 
-async function buildChannel({ channel, cacheDir, outDir, client, log, brightness, maxAgeSeconds = MAX_NEWEST_AGE_SECONDS }) {
+async function buildChannel({ channel, cacheDir, outDir, client, nasaClient, log, brightness, maxAgeSeconds = MAX_NEWEST_AGE_SECONDS }) {
   const t0 = Date.now();
-  const before = { ...client.stats };
+  const beforeHv = { ...client.stats };
+  const beforeNasa = { ...nasaClient.stats };
   const moviePath = join(outDir, movieName(channel.code));
   const manifestPath = join(outDir, manifestName(channel.code));
   rmSync(moviePath, { force: true });
   rmSync(manifestPath, { force: true });
 
   log(`\n[${channel.code}] ${channel.name}, brightness ${brightness}`);
-  const got = await collectFrames({ channel, cacheDir, client, log });
+
+  let useNasaFallback = false;
+  try {
+    const checkNow = new Date();
+    const hvNewest = await client.newest(channel.sourceId, checkNow, { maxAgeSeconds });
+    const hvAgeS = (checkNow - hvNewest.date) / 1000;
+    if (hvAgeS > maxAgeSeconds) {
+      log(`  Helioviewer newest frame ${iso(hvNewest.date)} is ${(hvAgeS / 3600).toFixed(1)} hours old (limit ${+(maxAgeSeconds / 3600).toFixed(2)}); switching to NASA SDO browse archive`);
+      useNasaFallback = true;
+    }
+  } catch (err) {
+    log(`  Helioviewer unavailable (${err.message}); switching to NASA SDO browse archive`);
+    useNasaFallback = true;
+  }
+
+  const got = useNasaFallback
+    ? await collectNasaBrowseFrames({ channel, cacheDir, client: nasaClient, log })
+    : await collectFrames({ channel, cacheDir, client, log });
   const { frames, missing } = got;
   const fetchSeconds = (Date.now() - t0) / 1000;
-  const requests = client.stats.requests - before.requests;
-  log(`  frames: ${frames.length} of ${SLOT_COUNT} (downloaded ${got.fetched}, from cache ${got.reused}, missing ${missing.length}, pruned ${got.pruned})`);
-  log(`  requests: ${requests} (${client.stats.retries - before.retries} retries, ${((client.stats.bytes - before.bytes) / 1048576).toFixed(1)} MB) in ${fetchSeconds.toFixed(1)} s`);
+  const requests = (client.stats.requests - beforeHv.requests) + (nasaClient.stats.requests - beforeNasa.requests);
+  const retries = (client.stats.retries - beforeHv.retries) + (nasaClient.stats.retries - beforeNasa.retries);
+  const bytesDown = (client.stats.bytes - beforeHv.bytes) + (nasaClient.stats.bytes - beforeNasa.bytes);
+  const slotsCount = useNasaFallback ? NASA_BROWSE_SLOT_COUNT : SLOT_COUNT;
+  const minFrames = useNasaFallback ? MIN_FRAMES_NASA_BROWSE : MIN_FRAMES;
+  log(`  frames: ${frames.length} of ${slotsCount} (downloaded ${got.fetched}, from cache ${got.reused}, missing ${missing.length}, pruned ${got.pruned})`);
+  log(`  requests: ${requests} (${retries} retries, ${(bytesDown / 1048576).toFixed(1)} MB) in ${fetchSeconds.toFixed(1)} s`);
 
-  if (frames.length < MIN_FRAMES) throw new Error(`only ${frames.length} frames, need at least ${MIN_FRAMES}`);
+  if (frames.length < minFrames) throw new Error(`only ${frames.length} frames, need at least ${minFrames}`);
   const now = new Date();
   const newest = frames[frames.length - 1].date;
   const ageS = (now - newest) / 1000;
@@ -141,7 +165,16 @@ async function buildChannel({ channel, cacheDir, outDir, client, log, brightness
   mkdirSync(workDir, { recursive: true });
   const partPath = join(workDir, 'movie.mp4');
   const t1 = Date.now();
-  const enc = encodeMovie({ frames, workDir, outPath: partPath, crfStart: channel.crfStart, lutFile: lutFor(channel, brightness), log });
+  // NASA SDO browse images already carry NASA's brightness and bottom-left label
+  const enc = encodeMovie({
+    frames,
+    workDir,
+    outPath: partPath,
+    crfStart: channel.crfStart,
+    lutFile: useNasaFallback ? null : lutFor(channel, brightness),
+    maskBottomLeft: useNasaFallback,
+    log,
+  });
   const encodeSeconds = (Date.now() - t1) / 1000;
 
   const p = probe(partPath);
@@ -153,7 +186,10 @@ async function buildChannel({ channel, cacheDir, outDir, client, log, brightness
   log(`  ffprobe: ${p.codec} ${p.profile} ${p.width}x${p.height} ${p.pixFmt}, ${p.frames} frames at ${p.fps}, ${p.duration.toFixed(3)} s, ${p.bytes} bytes, faststart; frame time printed (label luma ${lb.label.join(', ')}, empty corner ${lb.control.join(', ')})`);
 
   const sha256 = await sha256File(partPath);
-  const manifest = buildManifest({ channel, frames, missing, bytes: p.bytes, sha256, crf: enc.crf, builtAt: now, brightness });
+  const manifest = buildManifest({
+    channel, frames, missing, bytes: p.bytes, sha256, crf: enc.crf, builtAt: now,
+    brightness, credit: useNasaFallback ? CREDIT_NASA : CREDIT, slots: slotsCount,
+  });
   renameSync(partPath, moviePath); // the movie first, so a manifest never points at a missing movie
   writeFileSync(`${manifestPath}.tmp`, JSON.stringify(manifest, null, 2) + '\n');
   renameSync(`${manifestPath}.tmp`, manifestPath);
@@ -198,11 +234,12 @@ export async function main(argv = process.argv.slice(2)) {
   mkdirSync(opts.outDir, { recursive: true });
 
   const client = new HelioviewerClient({ log });
+  const nasaClient = new NasaBrowseClient({ log });
   const results = [];
   for (const channel of opts.channels) {
     try {
       results.push(await buildChannel({
-        channel, cacheDir: opts.cacheDir, outDir: opts.outDir, client, log, brightness: opts.brightness, maxAgeSeconds: opts.maxAgeSeconds,
+        channel, cacheDir: opts.cacheDir, outDir: opts.outDir, client, nasaClient, log, brightness: opts.brightness, maxAgeSeconds: opts.maxAgeSeconds,
       }));
     } catch (err) {
       log(`  FAILED: ${err.message}`);
@@ -211,10 +248,12 @@ export async function main(argv = process.argv.slice(2)) {
   }
   if (existsSync(join(opts.outDir, '.work'))) rmSync(join(opts.outDir, '.work'), { recursive: true, force: true });
 
-  const summary = { finishedUtc: iso(new Date()), seconds: Math.round((Date.now() - t0) / 1000), requests: client.stats.requests, results };
+  const totalRequests = client.stats.requests + nasaClient.stats.requests;
+  const byServer = { ...client.stats.byServer, ...nasaClient.stats.byServer };
+  const summary = { finishedUtc: iso(new Date()), seconds: Math.round((Date.now() - t0) / 1000), requests: totalRequests, results };
   writeFileSync(join(opts.outDir, 'run-summary.json'), JSON.stringify(summary, null, 2) + '\n');
   stepSummary(results);
-  log(`\nDone in ${summary.seconds} s, ${client.stats.requests} requests (${JSON.stringify(client.stats.byServer)}).`);
+  log(`\nDone in ${summary.seconds} s, ${totalRequests} requests (${JSON.stringify(byServer)}).`);
   const failed = results.filter((r) => !r.ok);
   if (failed.length) log(`Failed: ${failed.map((r) => `${r.channel} (${r.error})`).join('; ')}`);
   return failed.length ? 1 : 0;

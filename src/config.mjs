@@ -36,6 +36,11 @@ export const CACHE_MAX_BYTES_PER_CHANNEL = 120 * 1024 * 1024;
 // ---- checks ----
 export const MAX_NEWEST_AGE_SECONDS = 3 * 3600; // fail the run past this
 export const MIN_FRAMES = SLOT_COUNT / 2; // fail with fewer real frames than this
+// NASA SDO's browse archive publishes one 1024 px frame roughly every 10
+// minutes (144 slots per 24 h); keep the same half-window minimum.
+export const NASA_BROWSE_SLOT_SECONDS = 600;
+export const NASA_BROWSE_SLOT_COUNT = 144;
+export const MIN_FRAMES_NASA_BROWSE = NASA_BROWSE_SLOT_COUNT / 2;
 // A movie whose newest frame is older than this is stale. The app and the
 // site use the same limit; the publish step never carries a stale movie over.
 export const STALE_AFTER_SECONDS = 6 * 3600;
@@ -86,6 +91,7 @@ export const movieName = (code) => `sun-24h-${code}.mp4`;
 export const manifestName = (code) => `sun-24h-${code}.json`;
 
 export const CREDIT = 'NASA/SDO and the AIA science team, via Helioviewer.org';
+export const CREDIT_NASA = 'NASA/SDO and the AIA science team';
 
 // ---- Helioviewer ----
 // API v2 docs: https://api.helioviewer.org/docs/v2/
@@ -125,5 +131,7 @@ export const MIN_FRAME_BYTES = 10_000; // a real 1024 px frame is about 95 KB
 // runs about half a day behind, which is fine for fitting a fixed curve.
 export const NASA_BROWSE_BASE = 'https://sdo.gsfc.nasa.gov/assets/img/browse';
 // NASA prints its own label along the bottom of the browse image; rows from
-// here down are left out when comparing brightness.
+// here down are left out when comparing brightness, and masked black when
+// browse images are used as a fallback source so Lumara's timestamp stays clean.
 export const NASA_LABEL_TOP_PX = 940;
+export const NASA_LABEL_MASK = Object.freeze({ x: 0, y: 978, w: 520, h: 46 });

@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   FPS, SIZE_PX, FONT_FILE, LABEL_SIZE, LABEL_MARGIN, LABEL_COLOR, CRF_START, CRF_MIN, CRF_MAX,
-  MAX_ENCODES, X264_PRESET, KEYFRAME_EVERY, TARGET_MIN_BYTES, TARGET_MAX_BYTES,
+  MAX_ENCODES, X264_PRESET, KEYFRAME_EVERY, TARGET_MIN_BYTES, TARGET_MAX_BYTES, NASA_LABEL_MASK,
 } from './config.mjs';
 import { frameLabel } from './frames.mjs';
 import { parseCube } from './brightness.mjs';
@@ -55,7 +55,7 @@ export function concatList(frames) {
  * timestamps, the optional brightness curve (lut1d, on RGB), 1024 px BT.709
  * limited range 4:2:0, and the printed time.
  */
-export function videoFilter({ fontFile = FONT_FILE, lutFile = null } = {}) {
+export function videoFilter({ fontFile = FONT_FILE, lutFile = null, maskBottomLeft = false } = {}) {
   return [
     `setpts=N/(${FPS}*TB)`,
     ...(lutFile ? [`lut1d=file=${filterValue(fwd(lutFile))}:interp=linear`] : []),
@@ -64,6 +64,7 @@ export function videoFilter({ fontFile = FONT_FILE, lutFile = null } = {}) {
     // Tag the frames BT.709 limited range so players convert the colours back
     // the same way (ffmpeg takes the stream's colour tags from the frames).
     'setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709',
+    ...(maskBottomLeft ? [`drawbox=x=${NASA_LABEL_MASK.x}:y=${NASA_LABEL_MASK.y}:w=${NASA_LABEL_MASK.w}:h=${NASA_LABEL_MASK.h}:color=black@1:t=fill`] : []),
     'drawtext=' + [
       `fontfile=${filterValue(fwd(fontFile))}`,
       "text='%{metadata\\:lumara_time}'",
@@ -75,11 +76,11 @@ export function videoFilter({ fontFile = FONT_FILE, lutFile = null } = {}) {
   ].join(',');
 }
 
-export function ffmpegArgs({ listPath, outPath, crf, fontFile = FONT_FILE, lutFile = null }) {
+export function ffmpegArgs({ listPath, outPath, crf, fontFile = FONT_FILE, lutFile = null, maskBottomLeft = false }) {
   return [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'concat', '-safe', '0', '-i', fwd(listPath),
-    '-vf', videoFilter({ fontFile, lutFile }),
+    '-vf', videoFilter({ fontFile, lutFile, maskBottomLeft }),
     '-r', String(FPS), '-fps_mode', 'cfr',
     '-c:v', 'libx264', '-preset', X264_PRESET, '-crf', String(crf),
     '-profile:v', 'high', '-pix_fmt', 'yuv420p',
@@ -95,11 +96,11 @@ export function ffmpegArgs({ listPath, outPath, crf, fontFile = FONT_FILE, lutFi
  * (what a player shows, before H.264 compression). Used for the brightness
  * comparison.
  */
-export function stillArgs({ listPath, outPath, fontFile = FONT_FILE, lutFile = null }) {
+export function stillArgs({ listPath, outPath, fontFile = FONT_FILE, lutFile = null, maskBottomLeft = false }) {
   return [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'concat', '-safe', '0', '-i', fwd(listPath),
-    '-vf', `${videoFilter({ fontFile, lutFile })},scale=in_range=tv:in_color_matrix=bt709:out_range=pc,format=rgb24`,
+    '-vf', `${videoFilter({ fontFile, lutFile, maskBottomLeft })},scale=in_range=tv:in_color_matrix=bt709:out_range=pc,format=rgb24`,
     '-frames:v', '1', '-update', '1', fwd(outPath),
   ];
 }
@@ -279,7 +280,7 @@ export function nextCrf(tries, { min = TARGET_MIN_BYTES, max = TARGET_MAX_BYTES,
  * out), and keep the best file: inside the range, else the largest under the
  * ceiling. Returns {path, crf, bytes, tries:[{crf,bytes,seconds}]}.
  */
-export function encodeMovie({ frames, workDir, outPath, crfStart = CRF_START, lutFile = null, log = () => {} }) {
+export function encodeMovie({ frames, workDir, outPath, crfStart = CRF_START, lutFile = null, maskBottomLeft = false, log = () => {} }) {
   const listPath = `${workDir}/frames.ffconcat`;
   writeFileSync(listPath, concatList(frames));
   const tries = [];
@@ -287,7 +288,7 @@ export function encodeMovie({ frames, workDir, outPath, crfStart = CRF_START, lu
   for (let n = 0; n < MAX_ENCODES; n++) {
     const path = `${workDir}/crf${crf}.mp4`;
     const t0 = Date.now();
-    run('ffmpeg', ffmpegArgs({ listPath, outPath: path, crf, lutFile }));
+    run('ffmpeg', ffmpegArgs({ listPath, outPath: path, crf, lutFile, maskBottomLeft }));
     const bytes = statSync(path).size;
     const seconds = (Date.now() - t0) / 1000;
     tries.push({ crf, bytes, seconds, path });

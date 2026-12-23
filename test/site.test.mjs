@@ -103,3 +103,30 @@ test('index.html escapes what it prints', () => {
   assert.match(html, /&lt;AIA&gt;/);
   assert.doesNotMatch(html, /<AIA>/);
 });
+
+test('NASA SDO browse fallback manifests (144 slots) pass with >= 72 frames', async () => {
+  const d = dirs();
+  try {
+    const movie = Buffer.alloc(4096, 3);
+    const sha = createHash('sha256').update(movie).digest('hex');
+    writeFileSync(join(d.out, movieName('171')), movie);
+    writeFileSync(join(d.out, manifestName('171')), JSON.stringify({
+      schema: 1, channel: '171', name: 'AIA 171', movie: movieName('171'), version: sha.slice(0, 12),
+      newestFrameUtc: '2026-09-29T08:10:47Z', oldestFrameUtc: '2026-09-28T08:15:02Z', newestLabel: 'Newest frame 08:11 UTC',
+      frameCount: 140, slots: 144, bytes: 4096, sha256: sha, credit: 'NASA/SDO and the AIA science team',
+    }));
+    const ok = await checkPublished(d.out, CHANNELS[0], NOW);
+    assert.equal(ok.ok, true);
+
+    writeFileSync(join(d.out, manifestName('171')), JSON.stringify({
+      schema: 1, channel: '171', name: 'AIA 171', movie: movieName('171'), version: sha.slice(0, 12),
+      newestFrameUtc: '2026-09-29T08:10:47Z', oldestFrameUtc: '2026-09-28T08:15:02Z', newestLabel: 'Newest frame 08:11 UTC',
+      frameCount: 50, slots: 144, bytes: 4096, sha256: sha, credit: 'NASA/SDO and the AIA science team',
+    }));
+    const bad = await checkPublished(d.out, CHANNELS[0], NOW);
+    assert.equal(bad.ok, false);
+    assert.match(bad.why, /only 50 frames/);
+  } finally {
+    rmSync(d.base, { recursive: true, force: true });
+  }
+});

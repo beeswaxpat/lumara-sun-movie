@@ -181,18 +181,25 @@ export class HelioviewerClient {
   }
 
   /**
-   * The newest frame each live server knows, first server that answers wins:
-   * getClosestImage for "now" returns the newest frame it has.
+   * The newest frame each live server knows: getClosestImage for "now" returns
+   * the newest frame it has. If the first server answers with a frame older
+   * than maxAgeSeconds, check remaining live servers too and return the freshest.
    */
-  async newest(sourceId, now = new Date()) {
+  async newest(sourceId, now = new Date(), { maxAgeSeconds = null } = {}) {
     const errors = [];
+    let best = null;
     for (const server of this.liveServers()) {
       try {
-        return await this.closestOn(server, sourceId, now);
+        const info = await this.closestOn(server, sourceId, now);
+        if (!best || info.date > best.date) best = info;
+        if (maxAgeSeconds == null || (now.getTime() - info.date.getTime()) / 1000 <= maxAgeSeconds) {
+          return info;
+        }
       } catch (err) {
         errors.push(`${server.name}: ${err.message}`);
       }
     }
+    if (best) return best;
     throw new Error(`no server answered for the newest frame (${errors.join('; ') || 'every server is down'})`);
   }
 }
