@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "channel": "171",
+  "name": "AIA 171",
+  "movie": "sun-24h-171.mp4",
+  "version": "d0c864ed4107",
+  "newestFrameUtc": "2027-01-02T18:44:45Z",
+  "oldestFrameUtc": "2027-01-01T18:49:57Z",
+  "newestLabel": "Newest frame 18:45 UTC",
+  "frameCount": 283,
+  "slots": 288,
+  "missingFrames": 5,
+  "fps": 24,
+  "durationSeconds": 11.792,
+  "width": 1024,
+  "height": 1024,
+  "bytes": 9962596,
+  "sha256": "d0c864ed410750ffe7563b788d1fb26d09921795bf5a673073aabf9d83adb896",
+  "crf": 18,
+  "brightness": "nasa",
+  "builtUtc": "2027-01-02T19:16:16Z",
+  "credit": "NASA/SDO and the AIA science team, via Helioviewer.org"
+}
